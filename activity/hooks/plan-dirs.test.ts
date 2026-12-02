@@ -92,6 +92,53 @@ test('/plan picks the newest-mtime copy when the name hits multiple layers', asy
   expect(res.text).toBe(`Active plan set: ${ROOT}/docs/plans/shared.md`)
 })
 
+test('the /planReset token forgets the plan + artifacts and is stripped from the prompt', async ($, on) => {
+  mock.clock(on, { now: 0 })
+  mock.env(on, { USERPROFILE: HOME })
+  mock.store(on, {})
+  fakeRepo(on as never)
+  on('tool.call', () => ({ result: 'ok' }))
+
+  await $.prompt.submit({ text: 'hi' } as never)
+  // Map a plan (Write persists plan:main in the store).
+  await $.tool.call({ tool: 'Write', file_path: `${ROOT}/docs/plans/plan.md` } as never)
+  expect((await $.command.run({ command: 'plan', args: '' } as never)).text).toBe(
+    `Active plan: ${ROOT}/docs/plans/plan.md`,
+  )
+
+  // Reset: the token is stripped, and the branch's plan mapping is gone.
+  const res = await $.prompt.submit({ text: 'start fresh /planReset' } as never)
+  expect(res.text).toBe('start fresh')
+  expect((await $.command.run({ command: 'plan', args: '' } as never)).text).toBe(
+    'No active plan for this branch yet.',
+  )
+})
+
+test('the band "reset plan" button clears the branch plan + artifact mapping', async ($, on) => {
+  mock.clock(on, { now: 0 })
+  mock.env(on, { USERPROFILE: HOME })
+  mock.store(on, {})
+  fakeRepo(on as never)
+  on('tool.call', () => ({ result: 'ok' }))
+
+  await $.prompt.submit({ text: 'hi' } as never)
+  await $.tool.call({ tool: 'Write', file_path: `${ROOT}/docs/plans/plan.md` } as never)
+
+  const ui = await $.ui.mount({
+    plugin: 'activity',
+    surface: 'terminal',
+    component: 'AbovePrompt',
+    props: { hasSurvey: false } as never,
+  })
+  expect(await ui.find({ key: 'planReset' })).toBeDefined()
+
+  await ui.press({ key: 'planReset' } as never)
+
+  expect((await $.command.run({ command: 'plan', args: '' } as never)).text).toBe(
+    'No active plan for this branch yet.',
+  )
+})
+
 test('the /planPathRefresh token sets the newest plan and is stripped from the prompt', async ($, on) => {
   mock.clock(on, { now: 0 })
   mock.env(on, { USERPROFILE: HOME })

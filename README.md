@@ -101,13 +101,29 @@ Session-scoped: it resets on a new session and survives `/reload-plugins`.
 - `/activity` — open/re-open the activity pane.
 - `/plan` — show the active plan for this branch; `/plan <name-fragment>` sets it (searches every plan location; the newest-modified match wins).
 
-### Plan refresh token
+### Plan tokens
 
-Drop **`/planPathRefresh`** anywhere in an ordinary prompt and, on submit, `activity` switches the active plan to the **newest** plan file across every searched location, persists it for the branch, and **strips the token** before the prompt reaches the model. Handy when a `/reload-plugins` left an old plan active — a bare reload keeps the previously-set plan, this re-picks the latest.
+These are **inline tokens**, not slash commands (so they never collide with your own commands). Drop one **inside** an ordinary prompt; it acts on submit and is **stripped** before the prompt reaches the model. Once a plan is mapped, the band shows matching buttons to the right of `plan:` — **refresh plan** and **reset plan**. Each press shows a toast confirming what happened.
+
+**`/planPathRefresh`** switches the active plan to the **newest** plan file across every searched location and persists it for the branch. Handy when a `/reload-plugins` left an old plan active — a bare reload keeps the previously-set plan, this re-picks the latest.
+
+**`/planReset`** forgets the mapped plan **and** artifact folder for the branch — it nulls the session state and deletes the persisted per-branch keys so a reload can't re-recover them. The next turn re-discovers a fresh active plan from the plan file you open or name. Use it when you've moved on to a different plan and want a clean pickup rather than a jump-to-newest.
 
 ```
 fix the drawer bug /planPathRefresh   →   model sees "fix the drawer bug"; band jumps to the newest plan
+start fresh /planReset                →   model sees "start fresh"; plan + artifact mapping cleared
 ```
+
+#### Activating the band buttons
+
+The **refresh plan** / **reset plan** buttons are standard band controls, so how you trigger them depends on the renderer ([fullscreen vs classic](https://code.claude.com/docs/en/fullscreen)):
+
+- **Fullscreen renderer** (`/tui fullscreen`): **click** the button. Mouse support only exists in fullscreen — in the classic renderer a plain click reaches no band button (not even the built-in **Hide**), because the classic renderer has no in-app mouse capture.
+- **Any renderer, keyboard:** **`Ctrl+X`** → release → **`Tab`** (focuses the band) → **`Tab`** to the button you want → **`Enter`** (or `Space`) to press it; **`Esc`** returns focus to the prompt. `Ctrl+X Tab` is a chord — press `Ctrl+X`, let go, then `Tab`; held together it does nothing. (Requires Claude Code v2.1.260+.)
+
+Or skip the buttons entirely: type `/planPathRefresh` or `/planReset` inside a normal message and send it — the inline tokens above do the same thing with no button, mouse, or keyboard focus step.
+
+> Because they're inline tokens, type them **within** a message — typing one alone on a line makes Claude Code look for a slash command of that name and report "Unknown command".
 
 Case-insensitive and position-independent (start, middle, or end). If no plan files exist anywhere, the token is still stripped and the active plan is left unchanged.
 

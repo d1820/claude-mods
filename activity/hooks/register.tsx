@@ -315,6 +315,35 @@ async function ensureContext($: EngineInterface): Promise<void> {
   }
 }
 
+// Plan actions, shared by the inline prompt tokens and the band buttons. `branch`
+// is module scope (set by ensureContext). Safe to call from an onPress — a press
+// runs outside render, so the atom/store writes are allowed.
+
+// Jump the active plan to the newest plan file across all layers; persist it.
+// Returns the resolved path (null when no plan file exists anywhere) so a caller
+// can report the outcome.
+async function applyPlanRefresh($: EngineInterface): Promise<string | null> {
+  const path = await newestPlan($)
+  if (path) {
+    await update($, planName, () => path)
+    if (branch) await $.store.set(`plan:${branch}`, path)
+  }
+
+  return path
+}
+
+// Forget the mapped plan AND artifact folder for this branch: null the session
+// atoms and delete the persisted keys so a reload can't re-recover them.
+async function applyPlanReset($: EngineInterface): Promise<void> {
+  await update($, planName, () => null)
+  await update($, artifactDir, () => null)
+  await update($, artifactSlugs, () => [])
+  if (branch) {
+    await $.store.delete(`plan:${branch}`)
+    await $.store.delete(`artifact:${branch}`)
+  }
+}
+
 export const register: Register = (on, options) => {
   // Per-turn counters for the main loop; reset each prompt, read at turn end.
   let startedAt = 0
@@ -410,17 +439,19 @@ export const register: Register = (on, options) => {
     // Rage meter: +1 for this prompt if it trips any trigger (one point per message).
     if (isRage(e.text ?? '')) await update($, sessCuss, n => n + 1)
 
-    // Inline refresh token: `/planPathRefresh` anywhere in the prompt switches the
-    // active plan to the newest plan file across all layers (handy after a reload
-    // left an old plan active). The token is stripped so the model never sees it.
+    // Inline tokens: dropped anywhere in an ordinary prompt and stripped before the
+    // model sees them. They are NOT registered slash commands (which would collide
+    // with users' own commands) — the band buttons next to `plan:` are the same actions.
     const text = e.text ?? ''
     if (/\/planPathRefresh\b/i.test(text)) {
-      const path = await newestPlan($)
-      if (path) {
-        await update($, planName, () => path)
-        if (branch) await $.store.set(`plan:${branch}`, path)
-      }
+      await applyPlanRefresh($)
       const stripped = text.replace(/\s*\/planPathRefresh\b\s*/gi, ' ').trim()
+
+      return next({ ...e, text: stripped })
+    }
+    if (/\/planReset\b/i.test(text)) {
+      await applyPlanReset($)
+      const stripped = text.replace(/\s*\/planReset\b\s*/gi, ' ').trim()
 
       return next({ ...e, text: stripped })
     }
@@ -632,23 +663,48 @@ export const register: Register = (on, options) => {
     const { Box, Text, Button, Link } = $.ui.resolve(e)
 
     return (
-      <Box flexWrap="wrap">
-        <Text dimColor>{`session ${sessionTools} tools · ${fmtTokens(tok)} tok `}</Text>
-        {plan && <Text dimColor>· plan: </Text>}
-        {plan && <Link href={`vscode://file/${planPath}`}>{baseName(planPath)}</Link>}
-        {w && <Text dimColor> · </Text>}
-        {w &&
-          (workItemsUrl ? (
-            <Link href={`${workItemsUrl}/${w}`}>{`WI ${w}`}</Link>
-          ) : (
-            <Text dimColor>{`WI ${w}`}</Text>
-          ))}
-        <Text dimColor> </Text>
-        <Button
-          key="hide"
-          label="Hide"
-          onPress={() => update($, isHidden, () => true)}
-        />
+      <Box justifyContent="space-between">
+        <Box flexWrap="wrap">
+          <Text dimColor>{`session ${sessionTools} tools · ${fmtTokens(tok)} tok `}</Text>
+          {plan && <Text dimColor>· plan: </Text>}
+          {plan && <Link href={`vscode://file/${planPath}`}>{baseName(planPath)}</Link>}
+          {w && <Text dimColor> · </Text>}
+          {w &&
+            (workItemsUrl ? (
+              <Link href={`${workItemsUrl}/${w}`}>{`WI ${w}`}</Link>
+            ) : (
+              <Text dimColor>{`WI ${w}`}</Text>
+            ))}
+        </Box>
+        <Box>
+          {plan && (
+            <Button
+              key="planRefresh"
+              label="refresh plan"
+              onPress={async () => {
+                const path = await applyPlanRefresh($)
+                $.ui.toast(path ? `Plan refreshed → ${baseName(path)}` : 'No plan file found to refresh')
+              }}
+            />
+          )}
+          {plan && <Text dimColor> </Text>}
+          {plan && (
+            <Button
+              key="planReset"
+              label="reset plan"
+              onPress={async () => {
+                await applyPlanReset($)
+                $.ui.toast('Plan + artifact mapping cleared — next turn picks a fresh plan')
+              }}
+            />
+          )}
+          {plan && <Text dimColor>  </Text>}
+          <Button
+            key="hide"
+            label="Hide"
+            onPress={() => update($, isHidden, () => true)}
+          />
+        </Box>
       </Box>
     )
   })
