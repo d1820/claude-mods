@@ -205,5 +205,5 @@ tsc -p <mod>                     # type-check (needs the engine-generated types)
 
 Display
 
-<img width="1890" height="233" alt="image" src="https://github.com/user-attachments/assets/7f69ac7c-a48d-46d9-97cb-591e3b2c5870" />
+<img width="1890" height="233" alt="image" src=".\readme-images\activityMod.png" />
 
