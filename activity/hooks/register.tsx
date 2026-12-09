@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register, EngineInterface, FsEntry } from 'claude-code'
 
-import type { ToolCall } from '../types'
+import type { ToolCall, Proc } from '../types'
 
 const PANE = 'activity'
 const IDLE_BELL_MS = 60_000
@@ -64,6 +64,10 @@ function isRage(text: string): boolean {
 const turnStats = atom({ plugin: 'activity', key: 'turnStats' } as const, null)
 const perTool = atom({ plugin: 'activity', key: 'perTool' } as const, {})
 const recent = atom({ plugin: 'activity', key: 'recent' } as const, [])
+// Background shells the agent launched (Bash/PowerShell with run_in_background),
+// keyed by tool_use_id. A launch adds a 'running' entry; classic.Stop reconciles
+// against the engine's live background_tasks and flips finished ones to 'done'.
+const procs = atom({ plugin: 'activity', key: 'procs' } as const, {})
 const isHidden = atom({ plugin: 'activity', key: 'isHidden' } as const, false)
 const sessionTok = atom({ plugin: 'activity', key: 'sessionTok2' } as const, 0)
 const planName = atom({ plugin: 'activity', key: 'planName' } as const, null)
@@ -88,6 +92,41 @@ function fmtTokens(n: number): string {
 // The filename of a path (for display); the planName atom stores a full path.
 const baseName = (p: string): string =>
   p.slice(Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\')) + 1)
+
+// A command on one line, clipped for the pane (collapses the whitespace a
+// multi-line PowerShell/Bash command carries).
+const clip = (s: string, n: number): string => {
+  const one = s.replace(/\s+/g, ' ').trim()
+
+  return one.length > n ? one.slice(0, n - 1) + '…' : one
+}
+
+// A finished background task is announced by a notification naming the launching
+// tool_use_id (our procs key) and a terminal status. We flip tracked shells to
+// done from this rather than a Stop hook, which another plugin's Stop can pre-empt.
+const TASK_DONE_RE =
+  /<tool-use-id>\s*([^<\s]+)\s*<\/tool-use-id>[\s\S]{0,300}?<status>\s*(?:completed|failed|killed)\s*<\/status>/gi
+async function markDoneFromText($: EngineInterface, text: string): Promise<void> {
+  if (!text.includes('<tool-use-id>')) return
+  const ids = new Set<string>()
+  for (const m of text.matchAll(TASK_DONE_RE)) if (m[1]) ids.add(m[1])
+  if (ids.size === 0) return
+  const now = await $.clock.now()
+  await update($, procs, map => {
+    let changed = false
+    const out: Record<string, Proc> = {}
+    for (const [id, p] of Object.entries(map)) {
+      if (ids.has(id) && p.status === 'running') {
+        out[id] = { ...p, status: 'done', endedAt: now }
+        changed = true
+      } else {
+        out[id] = p
+      }
+    }
+
+    return changed ? out : map
+  })
+}
 
 // --- Interrupts (friction) tally: THIS SESSION only, held in $.state ---
 // Counts main-loop turns and how many you hard-interrupted (turn.complete isAborted).
@@ -344,6 +383,12 @@ async function applyPlanReset($: EngineInterface): Promise<void> {
   }
 }
 
+// Empty the Processes list. Shared by the $processesClear token and the band
+// button. Clears a missed-notification zombie that would otherwise linger running.
+async function applyProcsClear($: EngineInterface): Promise<void> {
+  await update($, procs, () => ({}))
+}
+
 export const register: Register = (on, options) => {
   // Per-turn counters for the main loop; reset each prompt, read at turn end.
   let startedAt = 0
@@ -423,6 +468,26 @@ export const register: Register = (on, options) => {
     idleBell?.cancel()
     idleBell = null
 
+    // A completion notification waking the session names its tool_use_id -> flip
+    // that tracked background shell to done.
+    await markDoneFromText($, e.text ?? '')
+
+    // Your own next message clears finished processes (running ones stay), so the
+    // section is a live view, not a growing log. A notification-wake (not your
+    // message) keeps the just-finished row visible.
+    if (e.origin?.kind === 'composer' || e.origin?.kind === 'bridge') {
+      await update($, procs, map => {
+        let changed = false
+        const out: Record<string, Proc> = {}
+        for (const [id, p] of Object.entries(map)) {
+          if (p.status === 'done') changed = true
+          else out[id] = p
+        }
+
+        return changed ? out : map
+      })
+    }
+
     // Pane opens in session.start, which does NOT fire on /reload-plugins. Open once here
     // too so a reload re-shows it; one-shot so a manual close is respected afterward.
     if (!paneAutoOpened) {
@@ -440,18 +505,24 @@ export const register: Register = (on, options) => {
     if (isRage(e.text ?? '')) await update($, sessCuss, n => n + 1)
 
     // Inline tokens: dropped anywhere in an ordinary prompt and stripped before the
-    // model sees them. They are NOT registered slash commands (which would collide
-    // with users' own commands) — the band buttons next to `plan:` are the same actions.
+    // model sees them. The `$` prefix keeps them off the `/` slash-command namespace
+    // (no collision with users' own commands) — the band buttons are the same actions.
     const text = e.text ?? ''
-    if (/\/planPathRefresh\b/i.test(text)) {
+    if (/\$planPathRefresh\b/i.test(text)) {
       await applyPlanRefresh($)
-      const stripped = text.replace(/\s*\/planPathRefresh\b\s*/gi, ' ').trim()
+      const stripped = text.replace(/\s*\$planPathRefresh\b\s*/gi, ' ').trim()
 
       return next({ ...e, text: stripped })
     }
-    if (/\/planReset\b/i.test(text)) {
+    if (/\$planReset\b/i.test(text)) {
       await applyPlanReset($)
-      const stripped = text.replace(/\s*\/planReset\b\s*/gi, ' ').trim()
+      const stripped = text.replace(/\s*\$planReset\b\s*/gi, ' ').trim()
+
+      return next({ ...e, text: stripped })
+    }
+    if (/\$processesClear\b/i.test(text)) {
+      await applyProcsClear($)
+      const stripped = text.replace(/\s*\$processesClear\b\s*/gi, ' ').trim()
 
       return next({ ...e, text: stripped })
     }
@@ -494,6 +565,18 @@ export const register: Register = (on, options) => {
     }
     await update($, recent, list => [...list, call].slice(-50))
     const begin = await $.clock.now()
+
+    // A background shell (Bash/PowerShell run_in_background) outlives this call, so
+    // record it for the Processes section; classic.Stop flips it to done later.
+    const toolName = e.tool as string
+    if (
+      (toolName === 'Bash' || toolName === 'PowerShell') &&
+      (e as { run_in_background?: boolean }).run_in_background === true
+    ) {
+      const command = (e as { command?: string }).command ?? ''
+      const entry: Proc = { tool: e.tool, command, startedAt: begin, status: 'running' }
+      await update($, procs, map => ({ ...map, [e.tool_use_id]: entry }))
+    }
 
     const ran = await next(e)
 
@@ -546,6 +629,14 @@ export const register: Register = (on, options) => {
     }
 
     return res
+  })
+
+  // A background task's completion notification delivered mid-turn arrives here
+  // (an idle-session wake instead carries it through prompt.submit). Observe only.
+  on('session.receive', async ($, e, next) => {
+    await markDoneFromText($, e.text ?? '')
+
+    return next(e)
   })
 
   on('turn.complete', async ($, e, next) => {
@@ -647,6 +738,7 @@ export const register: Register = (on, options) => {
     const tok = await read($, sessionTok)
     const plan = await read($, planName)
     const w = await read($, wi)
+    const hasProcs = Object.keys(await read($, procs)).length > 0
     const sessionTools = Object.values(toolMap).reduce((n, s) => n + s.count, 0)
     const quiet =
       e.props.hasSurvey ||
@@ -699,6 +791,17 @@ export const register: Register = (on, options) => {
             />
           )}
           {plan && <Text dimColor>  </Text>}
+          {hasProcs && (
+            <Button
+              key="processesClear"
+              label="clear processes"
+              onPress={async () => {
+                await applyProcsClear($)
+                $.ui.toast('Processes list cleared')
+              }}
+            />
+          )}
+          {hasProcs && <Text dimColor>  </Text>}
           <Button
             key="hide"
             label="Hide"
@@ -714,6 +817,7 @@ export const register: Register = (on, options) => {
     const turn = await read($, turnStats)
     const toolMap = await read($, perTool)
     const rec = await read($, recent)
+    const prc = await read($, procs)
     const starts = await read($, agentStart)
     const usage = await read($, agentUsage)
     const dir = await read($, artifactDir)
@@ -733,6 +837,15 @@ export const register: Register = (on, options) => {
 
     const toolRows = Object.entries(toolMap)
       .sort((a, b) => b[1].ms - a[1].ms)
+      .slice(0, CAP)
+
+    // Running shells first, then most-recently started; capped like the others.
+    const procRows = Object.entries(prc)
+      .sort(([, a], [, b]) => {
+        const rank = (p: Proc): number => (p.status === 'running' ? 0 : 1)
+
+        return rank(a) - rank(b) || b.startedAt - a.startedAt
+      })
       .slice(0, CAP)
 
     return (
@@ -800,6 +913,22 @@ export const register: Register = (on, options) => {
             ))}
           </Box>
         </Box>
+
+        {procRows.length > 0 && (
+          <Box flexDirection="column">
+            <Text bold>Processes</Text>
+            {procRows.map(([id, p]) => {
+              const secs = Math.round(((p.endedAt ?? now) - p.startedAt) / 1000)
+              const label = p.tool === 'PowerShell' ? 'pwsh' : 'bash'
+
+              return (
+                <Text key={id} dimColor={p.status === 'done'}>
+                  {p.status} {label} · {secs}s · {clip(p.command, 60)}
+                </Text>
+              )
+            })}
+          </Box>
+        )}
       </Box>
     )
   })
