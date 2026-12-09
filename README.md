@@ -4,7 +4,7 @@ A personal marketplace of [Claude Code](https://claude.com/claude-code) **mods**
 
 | Plugin | What it does |
 | --- | --- |
-| **activity** | A live band above the prompt + a detail pane: turn time, tool counts, token usage, active plan / work-item / artifacts links, subagent and per-tool breakdowns, an interrupts gauge, and a 🤬 rage meter. |
+| **activity** | A live band above the prompt + a detail pane: turn time, tool counts, token usage, active plan / work-item / artifacts links, subagent / per-tool / background-process breakdowns, an interrupts gauge, and a 🤬 rage meter. |
 | **truncation-guard** | Blocks shell commands that truncate their own output (`head`/`tail`/`sed -n`/`Get-Content -TotalCount`/`Select-Object -First`), so the full output is captured to a file and read. |
 | **commit-safety** | Enforces git hygiene: blocks blanket staging (`git add -A`/`.`/`-u`), `git mv`, pushes to `main`, and inline multi-line `-m` commits; warns on `--amend`. |
 | **shell-guard** | Blocks in-place file mutation via the shell (`sed -i`, `perl -i` clusters, `awk -i inplace`) — the Edit tool is the correct way to change files. Fail-closed; tight default list, extensible in `register.ts`. |
@@ -74,6 +74,9 @@ Subagents                     Tools                 Recent
 none                          Read ×4 · 254s        done Grep
                               Grep ×6 · 192s        done Grep
                               Bash ×2 · 83s         done Bash
+Processes
+running bash · 12s · npm run dev
+done pwsh · 45s · Start-Sleep -Seconds 45
 ```
 
 Header row:
@@ -85,6 +88,16 @@ Header row:
 Columns: **Subagents** (live status/elapsed/tokens via `$.agent.list()`), **Tools** (per-tool count + total time), **Recent** (last tool calls).
 
 The pane auto-opens on session start (terminals ≥ 144 cols) and re-opens itself after `/reload-plugins`. `/activity` reopens it on demand.
+
+### Processes
+
+A full-width section below the columns listing the **background shells the agent launched** — a `Bash` or `PowerShell` tool call with `run_in_background`. Each row is `status · bash|pwsh · elapsed · command`, running ones bright and first, finished ones dimmed. Foreground commands aren't listed (they finish inside their own tool call and already show in **Recent**).
+
+A row flips **running → done** when the task's completion notification arrives (it names the launching tool-use id). This is read off the notification rather than a `Stop` hook, so it still works when another plugin's `Stop` hook pre-empts the chain. Done rows clear when you send your **own** next message; running ones stay.
+
+Clear the list anytime — handy for a **zombie** left running because its completion notification was missed (e.g. it fired during a reload):
+- Band button **clear processes** (shown once at least one process is tracked).
+- Inline token **`$processesClear`** — drop it in a normal message; it wipes the list and is stripped before the model sees it.
 
 ### 🤬 Rage meter
 
@@ -103,15 +116,15 @@ Session-scoped: it resets on a new session and survives `/reload-plugins`.
 
 ### Plan tokens
 
-These are **inline tokens**, not slash commands (so they never collide with your own commands). Drop one **inside** an ordinary prompt; it acts on submit and is **stripped** before the prompt reaches the model. Once a plan is mapped, the band shows matching buttons to the right of `plan:` — **refresh plan** and **reset plan**. Each press shows a toast confirming what happened.
+These are **inline tokens**, not slash commands (so they never collide with your own commands) — they carry a **`$` prefix** to stay off the `/` namespace entirely. Drop one **inside** an ordinary prompt; it acts on submit and is **stripped** before the prompt reaches the model. Once a plan is mapped, the band shows matching buttons to the right of `plan:` — **refresh plan** and **reset plan**. Each press shows a toast confirming what happened.
 
-**`/planPathRefresh`** switches the active plan to the **newest** plan file across every searched location and persists it for the branch. Handy when a `/reload-plugins` left an old plan active — a bare reload keeps the previously-set plan, this re-picks the latest.
+**`$planPathRefresh`** switches the active plan to the **newest** plan file across every searched location and persists it for the branch. Handy when a `/reload-plugins` left an old plan active — a bare reload keeps the previously-set plan, this re-picks the latest.
 
-**`/planReset`** forgets the mapped plan **and** artifact folder for the branch — it nulls the session state and deletes the persisted per-branch keys so a reload can't re-recover them. The next turn re-discovers a fresh active plan from the plan file you open or name. Use it when you've moved on to a different plan and want a clean pickup rather than a jump-to-newest.
+**`$planReset`** forgets the mapped plan **and** artifact folder for the branch — it nulls the session state and deletes the persisted per-branch keys so a reload can't re-recover them. The next turn re-discovers a fresh active plan from the plan file you open or name. Use it when you've moved on to a different plan and want a clean pickup rather than a jump-to-newest.
 
 ```
-fix the drawer bug /planPathRefresh   →   model sees "fix the drawer bug"; band jumps to the newest plan
-start fresh /planReset                →   model sees "start fresh"; plan + artifact mapping cleared
+fix the drawer bug $planPathRefresh   →   model sees "fix the drawer bug"; band jumps to the newest plan
+start fresh $planReset                →   model sees "start fresh"; plan + artifact mapping cleared
 ```
 
 #### Activating the band buttons
@@ -121,7 +134,7 @@ The **refresh plan** / **reset plan** buttons are standard band controls, so how
 - **Fullscreen renderer** (`/tui fullscreen`): **click** the button. Mouse support only exists in fullscreen — in the classic renderer a plain click reaches no band button (not even the built-in **Hide**), because the classic renderer has no in-app mouse capture.
 - **Any renderer, keyboard:** **`Ctrl+X`** → release → **`Tab`** (focuses the band) → **`Tab`** to the button you want → **`Enter`** (or `Space`) to press it; **`Esc`** returns focus to the prompt. `Ctrl+X Tab` is a chord — press `Ctrl+X`, let go, then `Tab`; held together it does nothing. (Requires Claude Code v2.1.260+.)
 
-Or skip the buttons entirely: type `/planPathRefresh` or `/planReset` inside a normal message and send it — the inline tokens above do the same thing with no button, mouse, or keyboard focus step.
+Or skip the buttons entirely: type `$planPathRefresh` or `$planReset` inside a normal message and send it — the inline tokens above do the same thing with no button, mouse, or keyboard focus step.
 
 > Because they're inline tokens, type them **within** a message — typing one alone on a line makes Claude Code look for a slash command of that name and report "Unknown command".
 

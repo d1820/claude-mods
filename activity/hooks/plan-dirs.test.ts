@@ -92,7 +92,7 @@ test('/plan picks the newest-mtime copy when the name hits multiple layers', asy
   expect(res.text).toBe(`Active plan set: ${ROOT}/docs/plans/shared.md`)
 })
 
-test('the /planReset token forgets the plan + artifacts and is stripped from the prompt', async ($, on) => {
+test('the $planReset token forgets the plan + artifacts and is stripped from the prompt', async ($, on) => {
   mock.clock(on, { now: 0 })
   mock.env(on, { USERPROFILE: HOME })
   mock.store(on, {})
@@ -107,7 +107,7 @@ test('the /planReset token forgets the plan + artifacts and is stripped from the
   )
 
   // Reset: the token is stripped, and the branch's plan mapping is gone.
-  const res = await $.prompt.submit({ text: 'start fresh /planReset' } as never)
+  const res = await $.prompt.submit({ text: 'start fresh $planReset' } as never)
   expect(res.text).toBe('start fresh')
   expect((await $.command.run({ command: 'plan', args: '' } as never)).text).toBe(
     'No active plan for this branch yet.',
@@ -139,7 +139,7 @@ test('the band "reset plan" button clears the branch plan + artifact mapping', a
   )
 })
 
-test('the /planPathRefresh token sets the newest plan and is stripped from the prompt', async ($, on) => {
+test('the $planPathRefresh token sets the newest plan and is stripped from the prompt', async ($, on) => {
   mock.clock(on, { now: 0 })
   mock.env(on, { USERPROFILE: HOME })
   mock.store(on, {})
@@ -159,7 +159,7 @@ test('the /planPathRefresh token sets the newest plan and is stripped from the p
   on('prompt.submit', (_$: unknown, e: { text: string }) => ({ text: e.text }))
 
   // The token is stripped from what the model receives.
-  const res = await $.prompt.submit({ text: 'fix the drawer bug /planPathRefresh' } as never)
+  const res = await $.prompt.submit({ text: 'fix the drawer bug $planPathRefresh' } as never)
   expect(res.text).toBe('fix the drawer bug')
 
   // ...and the active plan is now the newest one across all layers.
