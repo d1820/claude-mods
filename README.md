@@ -8,6 +8,7 @@ A personal marketplace of [Claude Code](https://claude.com/claude-code) **mods**
 | **truncation-guard** | Blocks shell commands that truncate their own output (`head`/`tail`/`sed -n`/`Get-Content -TotalCount`/`Select-Object -First`), so the full output is captured to a file and read. |
 | **commit-safety** | Enforces git hygiene: blocks blanket staging (`git add -A`/`.`/`-u`), `git mv`, pushes to `main`, and inline multi-line `-m` commits; warns on `--amend`. |
 | **shell-guard** | Blocks in-place file mutation via the shell (`sed -i`, `perl -i` clusters, `awk -i inplace`) — the Edit tool is the correct way to change files. Fail-closed; tight default list, extensible in `register.ts`. |
+| **session-recover** | Records each live session to `~/.claude-recover` on SessionStart and tombstones it on a clean SessionEnd, so any un-tombstoned file is a crash/reboot. `scripts/restore.ps1` reopens those as `claude --resume` Windows Terminal tabs — run it by hand. Capture is cross-platform; restore is Windows + Windows Terminal. |
 
 All are hooks-only and act on the **model's** tool calls — not on commands you run yourself with the `!` prefix. `activity`, `truncation-guard`, and `commit-safety` fail **open** (a mod error never blocks your real work); `shell-guard` deliberately fails **closed** — if its guard can't run, a matching in-place edit is denied rather than slipped through.
 
@@ -31,6 +32,7 @@ claude plugin install activity@claude-mods
 claude plugin install truncation-guard@claude-mods
 claude plugin install commit-safety@claude-mods
 claude plugin install shell-guard@claude-mods
+claude plugin install session-recover@claude-mods
 ```
 
 `marketplace add` also accepts a git/https URL or a local path, e.g. `claude plugin marketplace add C:\Dev\claude-mods`.
@@ -172,6 +174,92 @@ Blocks the **model** from editing files through the shell when the Edit tool is 
 **Expand it:** add a `{ id, re, msg }` entry to the `RULES` array in `register.ts` (one line), or add an escape-hatch regex to `ALLOW` to permit a narrow legitimate case. Keep the list to in-place *mutators* — reads and redirects must stay allowed.
 
 Pairs with the coarse `permissions.deny` globs (`sed -i *`, `perl -i *`) in `settings.json`, which stay as the platform-level fail-closed floor if the mod is ever disabled. Covered by `claude plugin test shell-guard` (13 deny/allow cases).
+
+---
+
+## session-recover
+
+Crash recovery for Claude Code sessions run in Windows Terminal tabs. When Terminal crashes or the
+machine reboots, the sessions die with their tabs; this brings the right ones back where you left them.
+
+**How it decides what to bring back.** A hook records each live session to
+`~/.claude-recover/<session-id>.json` (its folder, transcript, git branch, and the session's native
+PID + process-start time). When a session ends cleanly the file is **tombstoned** (`endedAt` written),
+not deleted. So a file *without* `endedAt` is a session that didn't end on purpose — exactly what should
+come back. A `/clear` starts a fresh session id with no start event of its own, so the new id is
+recaptured on its first turn — the tab's latest conversation is always the one recorded, never a stale one.
+
+**Capture (the hook)** is automatic once the plugin is installed — no `settings.json` editing. It writes
+only; it never blocks or slows a session (fail-open). It works on any OS.
+
+**Restore (manual).** `restore.ps1` ships *inside the installed plugin* — a marketplace install copies it to `~/.claude/plugins/cache/claude-mods/session-recover/<version>/scripts/` (the plugins root is `~/.claude/plugins` unless `CLAUDE_CODE_PLUGIN_CACHE_DIR` is set). Run it when you want your tabs back; this resolves it wherever the install put it:
+
+```powershell
+# The install copies the plugin to <root>/cache/claude-mods/session-recover/<version>/, with a NEW
+# <version> folder per update, so grab the newest one — never pin a version, or the alias breaks on update.
+# <root> is ~/.claude/plugins unless CLAUDE_CODE_PLUGIN_CACHE_DIR is set.
+$root = if ($env:CLAUDE_CODE_PLUGIN_CACHE_DIR) { $env:CLAUDE_CODE_PLUGIN_CACHE_DIR } else { "$env:USERPROFILE\.claude\plugins" }
+$base = Join-Path $root 'cache\claude-mods\session-recover'
+$ver  = @(Get-ChildItem -LiteralPath $base -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)[0]
+pwsh -File (Join-Path $ver.FullName 'scripts\restore.ps1')
+```
+
+It prunes cleanly-ended files, **skips any session still running** (PID + process-start match, so PID
+reuse can't fool it), and opens the rest as `wt -w 0 new-tab … claude --resume <id>` in each session's
+folder, titled `repo:branch [id]`. Nothing is destructive — stale sessions (transcript idle past
+`-MaxIdleHours`, default 720h) are moved to `~/.claude-recover/archive`, and a failed relaunch is retried
+next run. Preview with `-WhatIf`; cap a run with `-MaxTabs` (default 12). Everything is logged to
+`~/.claude-recover/recover.log`.
+
+For a one-word command, add a wrapper to your shell profile — **name it whatever you like** (the names
+below are just examples). Each run it: resolves the plugins root (`~/.claude/plugins`, or
+`$CLAUDE_CODE_PLUGIN_CACHE_DIR` if set) → walks the fixed `cache/claude-mods/session-recover` path →
+picks the **newest `<version>` folder** → runs its `scripts/restore.ps1`. Picking the newest version
+rather than a pinned one is what keeps it working after every mod update.
+
+**PowerShell** — add to `$PROFILE`:
+
+```powershell
+function Restore-ClaudeSessions {
+  $root = if ($env:CLAUDE_CODE_PLUGIN_CACHE_DIR) { $env:CLAUDE_CODE_PLUGIN_CACHE_DIR } else { "$env:USERPROFILE\.claude\plugins" }
+  $base = Join-Path $root 'cache\claude-mods\session-recover'
+  $ver  = @(Get-ChildItem -LiteralPath $base -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)[0]
+  $sp   = if ($ver) { Join-Path $ver.FullName 'scripts\restore.ps1' }
+  if ($sp -and (Test-Path $sp)) { pwsh -File $sp @args }
+  else { Write-Error 'session-recover not installed (no cache/claude-mods/session-recover/<version>/scripts/restore.ps1).' }
+}
+```
+
+**Bash** — add to `~/.bashrc` (the mod ships `restore.sh`, a Bash parity of `restore.ps1`; needs `jq`):
+
+```bash
+restore-claude-sessions() {
+  local root="${CLAUDE_CODE_PLUGIN_CACHE_DIR:-$HOME/.claude/plugins}"
+  local base="$root/cache/claude-mods/session-recover"
+  local ver; ver="$(ls -dt "$base"/*/ 2>/dev/null | head -n1)"   # newest <version>/ folder (trailing slash kept)
+  if [ -n "$ver" ] && [ -f "${ver}scripts/restore.sh" ]; then
+    bash "${ver}scripts/restore.sh" "$@"
+  else
+    echo "session-recover not installed (no cache/claude-mods/session-recover/<version>/scripts/restore.sh)." >&2
+  fi
+}
+```
+
+**Set up the Bash alias:**
+1. Open your Bash startup file — `~/.bashrc` (Git Bash / most setups) — in an editor, e.g. `nano ~/.bashrc`. Create it if it doesn't exist.
+2. Paste the `restore-claude-sessions` function above at the end and save.
+3. Load it into your current shell: `source ~/.bashrc` (or just open a new terminal).
+4. Run it any time after a crash: `restore-claude-sessions` (or `restore-claude-sessions --whatif` to preview). Requires Git Bash with `jq`, `wt`, and `claude` on `PATH`.
+
+**Set up the PowerShell alias:** append the `Restore-ClaudeSessions` function to your profile — `notepad $PROFILE` (create it first if `Test-Path $PROFILE` is `False`: `New-Item -ItemType File -Force $PROFILE`) — then reload with `. $PROFILE` or a new terminal, and run `Restore-ClaudeSessions`.
+
+**Remote Control.** Resumed tabs reconnect on their own when Remote Control starts for every session —
+set `"remoteControlAtStartup": true` in your user `~/.claude/settings.json` (or `/config` →
+*Enable Remote Control for all sessions*).
+
+**One habit it relies on.** Closing a tab with the **X** skips the clean-exit hook, so that session looks
+like a crash and can come back once. Quit with **`/exit`** when you really mean to end one, and nothing you
+closed on purpose returns.
 
 ---
 
