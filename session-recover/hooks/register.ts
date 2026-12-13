@@ -53,6 +53,15 @@ export function tombstone(base: RecoverRecord, reason: string, now: string): Rec
   return { ...base, endedAt: now, endReason: reason }
 }
 
+// A session is "done, don't bring it back" ONLY when the user ended it on purpose: /exit
+// (prompt_input_exit), or the old id superseded by /clear. Any other end stays restorable —
+// a closed Windows Terminal tab fires session.end with reason 'other' (it does NOT skip the hook),
+// and a logout or hard crash shouldn't bury the session either.
+export const DELIBERATE_END_REASONS = ['prompt_input_exit', 'clear']
+export function isDeliberateEnd(reason: string): boolean {
+  return DELIBERATE_END_REASONS.includes(reason)
+}
+
 type Env = { get: (k: string) => Promise<string | undefined> }
 type Fs = {
   list: (path?: string) => Promise<ReadonlyArray<{ name: string; kind: string }>>
@@ -131,23 +140,26 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // Clean exit (/exit, /clear, logout...) tombstones the file so restore skips it; a crash
-  // skips this hook, leaving the file un-tombstoned = a session to bring back.
+  // A DELIBERATE end (/exit, or the old id superseded by /clear) tombstones the file so restore
+  // skips it. A closed tab fires this with reason 'other' (it does NOT skip the hook) — leave it
+  // restorable, same as a hard crash where this hook never runs at all.
   on('session.end', async ($, e, next) => {
     try {
-      const home = await readHome($)
-      const sessionId = await $.session.id()
-      if (home && sessionId) {
-        const p = recoverPath(home, sessionId)
-        let base: RecoverRecord
-        try {
-          base = JSON.parse(await $.fs.read(p)) as RecoverRecord
-        } catch {
-          const cwd = await $.session.cwd().catch(() => '')
-          base = { sessionId, cwd, transcript: transcriptPath(home, cwd, sessionId), startedAt: new Date().toISOString() }
+      const reason = (e as { reason?: string }).reason ?? 'other'
+      if (isDeliberateEnd(reason)) {
+        const home = await readHome($)
+        const sessionId = await $.session.id()
+        if (home && sessionId) {
+          const p = recoverPath(home, sessionId)
+          let base: RecoverRecord
+          try {
+            base = JSON.parse(await $.fs.read(p)) as RecoverRecord
+          } catch {
+            const cwd = await $.session.cwd().catch(() => '')
+            base = { sessionId, cwd, transcript: transcriptPath(home, cwd, sessionId), startedAt: new Date().toISOString() }
+          }
+          await $.fs.write(p, JSON.stringify(tombstone(base, reason, new Date().toISOString()), null, 2))
         }
-        const reason = (e as { reason?: string }).reason ?? 'other'
-        await $.fs.write(p, JSON.stringify(tombstone(base, reason, new Date().toISOString()), null, 2))
       }
     } catch {}
     return next(e)

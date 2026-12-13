@@ -198,8 +198,8 @@ flowchart TD
     S1["A session starts or resumes"] -->|"session.start hook"| F["writes one &lt;id&gt;.json per session<br/>into ~/.claude-recover (no endedAt yet)"]
     S2["First prompt after /clear<br/>(new id, no file yet)"] -->|"turn.complete hook"| F
     F --> E{"how does the session end?"}
-    E -->|"you type /exit (clean)"| T["session.end hook writes endedAt<br/>= tombstone: ended on purpose"]
-    E -->|"crash / closed tab / reboot<br/>(the end hook never runs)"| C["file stays with NO endedAt<br/>= a crash to recover"]
+    E -->|"you type /exit, or /clear supersedes it"| T["session.end writes endedAt = tombstone<br/>(ended on purpose — NOT restored)"]
+    E -->|"closed tab (reason 'other'), logout,<br/>or a hard crash (no hook at all)"| C["file kept, NO endedAt<br/>= restore brings it back"]
 
     R["you run your restore alias"] --> SCAN["reads every &lt;id&gt;.json in ~/.claude-recover"]
     T --> SCAN
@@ -215,9 +215,10 @@ flowchart TD
 
 **How it decides what to bring back.** A hook records each live session to
 `~/.claude-recover/<session-id>.json` (its folder, transcript, git branch, and the session's native
-PID + process-start time). When a session ends cleanly the file is **tombstoned** (`endedAt` written),
-not deleted. So a file *without* `endedAt` is a session that didn't end on purpose — exactly what should
-come back. A `/clear` starts a fresh session id with no start event of its own, so the new id is
+PID + process-start time). Only when you end it **on purpose** — `/exit`, or `/clear` superseding it — is
+the file **tombstoned** (`endedAt` written), not deleted. Every other ending keeps the file: a closed tab
+(the end hook fires with reason `other`), a logout, or a hard crash. So a file *without* `endedAt` is a
+session to bring back. A `/clear` starts a fresh session id with no start event of its own, so the new id is
 recaptured on its first turn — the tab's latest conversation is always the one recorded, never a stale one.
 
 **Capture (the hook)** is automatic once the plugin is installed — no `settings.json` editing. It writes
@@ -285,9 +286,9 @@ your-alias-name() {          # <-- rename to the command you want to type, e.g. 
 set `"remoteControlAtStartup": true` in your user `~/.claude/settings.json` (or `/config` →
 *Enable Remote Control for all sessions*).
 
-**One habit it relies on.** Closing a tab with the **X** skips the clean-exit hook, so that session looks
-like a crash and can come back once. Quit with **`/exit`** when you really mean to end one, and nothing you
-closed on purpose returns.
+**The one rule.** **Only `/exit` marks a session done** (and `/clear` retires the pre-`/clear` conversation).
+Closing a tab, logging out, or crashing all leave the session **recoverable** — it comes back on the next
+restore. So quit with `/exit` when you truly mean to end one; just close the tab when you want it back.
 
 ---
 

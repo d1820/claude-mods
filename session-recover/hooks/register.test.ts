@@ -1,5 +1,5 @@
 import { test, expect } from 'claude-code/testing'
-import { matchNative, parseBranch, buildStartRecord, tombstone, recoverPath, recoverDir, projectSlug, transcriptPath } from './register'
+import { matchNative, parseBranch, buildStartRecord, tombstone, recoverPath, recoverDir, projectSlug, transcriptPath, isDeliberateEnd } from './register'
 
 const SID = 'abc-123'
 const CWD = 'C:\\Dev\\MediRoutes'
@@ -58,6 +58,14 @@ test('buildStartRecord tolerates a session with no native entry and no branch', 
   expect(rec.sessionId).toBe(SID)
   expect(rec.pid).toBeUndefined()
   expect(rec.branch).toBeUndefined()
+})
+
+test('isDeliberateEnd tombstones only /exit and /clear — a closed tab (other) stays restorable', async () => {
+  expect(isDeliberateEnd('prompt_input_exit')).toBe(true)   // typed /exit or Ctrl+D
+  expect(isDeliberateEnd('clear')).toBe(true)               // old id superseded by /clear
+  expect(isDeliberateEnd('other')).toBe(false)              // closed Windows Terminal tab -> recover
+  expect(isDeliberateEnd('logout')).toBe(false)
+  expect(isDeliberateEnd('resume')).toBe(false)
 })
 
 test('tombstone marks a clean exit with reason + endedAt, keeping the rest', async () => {

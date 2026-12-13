@@ -1,6 +1,6 @@
 {
   "name": "session-recover",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "author": { "name": "Dan Turco" },
   "description": "Crash recovery for Windows Terminal Claude Code sessions. Hooks record each live session to ~/.claude-recover and tombstone it on a clean exit, so any un-tombstoned file is a crash/reboot. scripts/restore.ps1 (PowerShell) and scripts/restore.sh (Bash) reopen those as `claude --resume` tabs, run manually."
 }
