@@ -182,6 +182,37 @@ Pairs with the coarse `permissions.deny` globs (`sed -i *`, `perl -i *`) in `set
 Crash recovery for Claude Code sessions run in Windows Terminal tabs. When Terminal crashes or the
 machine reboots, the sessions die with their tabs; this brings the right ones back where you left them.
 
+### The two files (this is the usual confusion)
+
+Everything lives in `~/.claude-recover/`, and there are **two different kinds of file** in there:
+
+- **`<session-id>.json` — one per session. This is the tracking.** A plugin hook writes it the moment a
+  session starts and marks it when the session ends. These appear/change every time you open or close a
+  session. *This is where "what's being tracked" lives.*
+- **`recover.log` — one shared log. This only records what the restore command did,** and only on the
+  runs where you actually ran it. It does **not** get a line per session. (If you look here expecting
+  per-session entries, you'll think nothing's happening — that was the mix-up.)
+
+```mermaid
+flowchart TD
+    S1["A session starts or resumes"] -->|"session.start hook"| F["writes one &lt;id&gt;.json per session<br/>into ~/.claude-recover (no endedAt yet)"]
+    S2["First prompt after /clear<br/>(new id, no file yet)"] -->|"turn.complete hook"| F
+    F --> E{"how does the session end?"}
+    E -->|"you type /exit (clean)"| T["session.end hook writes endedAt<br/>= tombstone: ended on purpose"]
+    E -->|"crash / closed tab / reboot<br/>(the end hook never runs)"| C["file stays with NO endedAt<br/>= a crash to recover"]
+
+    R["you run your restore alias"] --> SCAN["reads every &lt;id&gt;.json in ~/.claude-recover"]
+    T --> SCAN
+    C --> SCAN
+    SCAN --> D{"for each file"}
+    D -->|"has endedAt"| P["prune it (clean exit)"]
+    D -->|"its process is still alive"| K["skip it — no duplicate tab"]
+    D -->|"dead AND no endedAt"| L["reopen: wt new-tab + claude --resume"]
+    P --> LOG["recover.log<br/>(a line per restore action)"]
+    K --> LOG
+    L --> LOG
+```
+
 **How it decides what to bring back.** A hook records each live session to
 `~/.claude-recover/<session-id>.json` (its folder, transcript, git branch, and the session's native
 PID + process-start time). When a session ends cleanly the file is **tombstoned** (`endedAt` written),
