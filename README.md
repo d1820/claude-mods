@@ -211,16 +211,17 @@ folder, titled `repo:branch [id]`. Nothing is destructive — stale sessions (tr
 next run. Preview with `-WhatIf`; cap a run with `-MaxTabs` (default 12). Everything is logged to
 `~/.claude-recover/recover.log`.
 
-For a one-word command, add a wrapper to your shell profile — **name it whatever you like** (the names
-below are just examples). Each run it: resolves the plugins root (`~/.claude/plugins`, or
-`$CLAUDE_CODE_PLUGIN_CACHE_DIR` if set) → walks the fixed `cache/claude-mods/session-recover` path →
+For a one-word command, add a wrapper function to your shell profile. **The function name IS the command
+you'll type — replace the `Your-Alias-Name` / `your-alias-name` placeholder below with whatever you want
+to call it** (e.g. `Restore-Sessions`, `rcs`). Each run it: resolves the plugins root (`~/.claude/plugins`,
+or `$CLAUDE_CODE_PLUGIN_CACHE_DIR` if set) → walks the fixed `cache/claude-mods/session-recover` path →
 picks the **newest `<version>` folder** → runs its `scripts/restore.ps1`. Picking the newest version
-rather than a pinned one is what keeps it working after every mod update.
+rather than a pinned one keeps it working after every mod update.
 
 **PowerShell** — add to `$PROFILE`:
 
 ```powershell
-function Restore-ClaudeSessions {
+function Your-Alias-Name {   # <-- rename to the command you want to type, e.g. Restore-Sessions
   $root = if ($env:CLAUDE_CODE_PLUGIN_CACHE_DIR) { $env:CLAUDE_CODE_PLUGIN_CACHE_DIR } else { "$env:USERPROFILE\.claude\plugins" }
   $base = Join-Path $root 'cache\claude-mods\session-recover'
   $ver  = @(Get-ChildItem -LiteralPath $base -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)[0]
@@ -233,7 +234,7 @@ function Restore-ClaudeSessions {
 **Bash** — add to `~/.bashrc` (the mod ships `restore.sh`, a Bash parity of `restore.ps1`; needs `jq`):
 
 ```bash
-restore-claude-sessions() {
+your-alias-name() {          # <-- rename to the command you want to type, e.g. restore-sessions
   local root="${CLAUDE_CODE_PLUGIN_CACHE_DIR:-$HOME/.claude/plugins}"
   local base="$root/cache/claude-mods/session-recover"
   local ver; ver="$(ls -dt "$base"/*/ 2>/dev/null | head -n1)"   # newest <version>/ folder (trailing slash kept)
@@ -247,11 +248,11 @@ restore-claude-sessions() {
 
 **Set up the Bash alias:**
 1. Open your Bash startup file — `~/.bashrc` (Git Bash / most setups) — in an editor, e.g. `nano ~/.bashrc`. Create it if it doesn't exist.
-2. Paste the `restore-claude-sessions` function above at the end and save.
+2. Paste the function above at the end, **renaming `your-alias-name` to the command you want** (e.g. `restore-sessions`), and save.
 3. Load it into your current shell: `source ~/.bashrc` (or just open a new terminal).
-4. Run it any time after a crash: `restore-claude-sessions` (or `restore-claude-sessions --whatif` to preview). Requires Git Bash with `jq`, `wt`, and `claude` on `PATH`.
+4. Run it any time after a crash by that name — e.g. `restore-sessions` (add `--whatif` to preview). Requires Git Bash with `jq`, `wt`, and `claude` on `PATH`.
 
-**Set up the PowerShell alias:** append the `Restore-ClaudeSessions` function to your profile — `notepad $PROFILE` (create it first if `Test-Path $PROFILE` is `False`: `New-Item -ItemType File -Force $PROFILE`) — then reload with `. $PROFILE` or a new terminal, and run `Restore-ClaudeSessions`.
+**Set up the PowerShell alias:** append the function to your profile — `notepad $PROFILE` (create it first if `Test-Path $PROFILE` is `False`: `New-Item -ItemType File -Force $PROFILE`) — **rename `Your-Alias-Name` to the command you want** (e.g. `Restore-Sessions`), reload with `. $PROFILE` or a new terminal, then run it by that name.
 
 **Remote Control.** Resumed tabs reconnect on their own when Remote Control starts for every session —
 set `"remoteControlAtStartup": true` in your user `~/.claude/settings.json` (or `/config` →
