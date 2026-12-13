@@ -192,16 +192,15 @@ recaptured on its first turn — the tab's latest conversation is always the one
 **Capture (the hook)** is automatic once the plugin is installed — no `settings.json` editing. It writes
 only; it never blocks or slows a session (fail-open). It works on any OS.
 
-**Restore (manual).** `restore.ps1` ships *inside the installed plugin* — a marketplace install copies it to `~/.claude/plugins/cache/claude-mods/session-recover/<version>/scripts/` (the plugins root is `~/.claude/plugins` unless `CLAUDE_CODE_PLUGIN_CACHE_DIR` is set). Run it when you want your tabs back; this resolves it wherever the install put it:
+**Restore (manual).** `restore.ps1` ships *inside the installed plugin*. Claude records where it installed
+it in `~/.claude/plugins/installed_plugins.json` (`installPath`). Run it when you want your tabs back; this
+reads that record, so it always hits the active install — never an orphaned old version (Claude keeps the
+previous version's folder for ~14 days after an update):
 
 ```powershell
-# The install copies the plugin to <root>/cache/claude-mods/session-recover/<version>/, with a NEW
-# <version> folder per update, so grab the newest one — never pin a version, or the alias breaks on update.
-# <root> is ~/.claude/plugins unless CLAUDE_CODE_PLUGIN_CACHE_DIR is set.
-$root = if ($env:CLAUDE_CODE_PLUGIN_CACHE_DIR) { $env:CLAUDE_CODE_PLUGIN_CACHE_DIR } else { "$env:USERPROFILE\.claude\plugins" }
-$base = Join-Path $root 'cache\claude-mods\session-recover'
-$ver  = @(Get-ChildItem -LiteralPath $base -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)[0]
-pwsh -File (Join-Path $ver.FullName 'scripts\restore.ps1')
+$reg = Get-Content "$env:USERPROFILE\.claude\plugins\installed_plugins.json" -Raw | ConvertFrom-Json
+$rec = @($reg.plugins.'session-recover@claude-mods' | Sort-Object lastUpdated -Descending)[0]
+pwsh -File (Join-Path $rec.installPath 'scripts\restore.ps1')
 ```
 
 It prunes cleanly-ended files, **skips any session still running** (PID + process-start match, so PID
@@ -213,36 +212,33 @@ next run. Preview with `-WhatIf`; cap a run with `-MaxTabs` (default 12). Everyt
 
 For a one-word command, add a wrapper function to your shell profile. **The function name IS the command
 you'll type — replace the `Your-Alias-Name` / `your-alias-name` placeholder below with whatever you want
-to call it** (e.g. `Restore-Sessions`, `rcs`). Each run it: resolves the plugins root (`~/.claude/plugins`,
-or `$CLAUDE_CODE_PLUGIN_CACHE_DIR` if set) → walks the fixed `cache/claude-mods/session-recover` path →
-picks the **newest `<version>` folder** → runs its `scripts/restore.ps1`. Picking the newest version
-rather than a pinned one keeps it working after every mod update.
+to call it** (e.g. `Restore-Sessions`, `rcs`). It reads `~/.claude/plugins/installed_plugins.json` —
+Claude's own record of where it installed the mod (`installPath`) — and runs that copy's restore script.
+No version numbers to track: it follows updates automatically and won't run an orphaned old version that
+Claude keeps around for ~14 days after a bump.
 
 **PowerShell** — add to `$PROFILE`:
 
 ```powershell
 function Your-Alias-Name {   # <-- rename to the command you want to type, e.g. Restore-Sessions
-  $root = if ($env:CLAUDE_CODE_PLUGIN_CACHE_DIR) { $env:CLAUDE_CODE_PLUGIN_CACHE_DIR } else { "$env:USERPROFILE\.claude\plugins" }
-  $base = Join-Path $root 'cache\claude-mods\session-recover'
-  $ver  = @(Get-ChildItem -LiteralPath $base -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)[0]
-  $sp   = if ($ver) { Join-Path $ver.FullName 'scripts\restore.ps1' }
+  $reg = Get-Content "$env:USERPROFILE\.claude\plugins\installed_plugins.json" -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+  $rec = @($reg.plugins.'session-recover@claude-mods' | Sort-Object lastUpdated -Descending)[0]
+  $sp  = if ($rec) { Join-Path $rec.installPath 'scripts\restore.ps1' }
   if ($sp -and (Test-Path $sp)) { pwsh -File $sp @args }
-  else { Write-Error 'session-recover not installed (no cache/claude-mods/session-recover/<version>/scripts/restore.ps1).' }
+  else { Write-Error 'session-recover not installed (not in installed_plugins.json).' }
 }
 ```
 
-**Bash** — add to `~/.bashrc` (the mod ships `restore.sh`, a Bash parity of `restore.ps1`; needs `jq`):
+**Bash** — add to `~/.bashrc` (the mod ships `restore.sh`, a Bash parity of `restore.ps1`; needs `jq` + `cygpath`, both in Git Bash):
 
 ```bash
 your-alias-name() {          # <-- rename to the command you want to type, e.g. restore-sessions
-  local root="${CLAUDE_CODE_PLUGIN_CACHE_DIR:-$HOME/.claude/plugins}"
-  local base="$root/cache/claude-mods/session-recover"
-  local ver; ver="$(ls -dt "$base"/*/ 2>/dev/null | head -n1)"   # newest <version>/ folder (trailing slash kept)
-  if [ -n "$ver" ] && [ -f "${ver}scripts/restore.sh" ]; then
-    bash "${ver}scripts/restore.sh" "$@"
-  else
-    echo "session-recover not installed (no cache/claude-mods/session-recover/<version>/scripts/restore.sh)." >&2
-  fi
+  local reg="$HOME/.claude/plugins/installed_plugins.json"
+  local win; win="$(jq -r '.plugins["session-recover@claude-mods"] | sort_by(.lastUpdated) | last | .installPath // empty' "$reg" 2>/dev/null)"
+  [ -z "$win" ] && { echo "session-recover not installed (not in installed_plugins.json)." >&2; return 1; }
+  local dir; dir="$(cygpath -u "$win" 2>/dev/null || echo "$win")"   # installPath is a Windows path
+  if [ -f "$dir/scripts/restore.sh" ]; then bash "$dir/scripts/restore.sh" "$@"
+  else echo "restore.sh not found under $dir." >&2; return 1; fi
 }
 ```
 
@@ -250,7 +246,7 @@ your-alias-name() {          # <-- rename to the command you want to type, e.g. 
 1. Open your Bash startup file — `~/.bashrc` (Git Bash / most setups) — in an editor, e.g. `nano ~/.bashrc`. Create it if it doesn't exist.
 2. Paste the function above at the end, **renaming `your-alias-name` to the command you want** (e.g. `restore-sessions`), and save.
 3. Load it into your current shell: `source ~/.bashrc` (or just open a new terminal).
-4. Run it any time after a crash by that name — e.g. `restore-sessions` (add `--whatif` to preview). Requires Git Bash with `jq`, `wt`, and `claude` on `PATH`.
+4. Run it any time after a crash by that name — e.g. `restore-sessions` (add `--whatif` to preview). Requires Git Bash with `jq`, `cygpath`, `wt`, and `claude` on `PATH`.
 
 **Set up the PowerShell alias:** append the function to your profile — `notepad $PROFILE` (create it first if `Test-Path $PROFILE` is `False`: `New-Item -ItemType File -Force $PROFILE`) — **rename `Your-Alias-Name` to the command you want** (e.g. `Restore-Sessions`), reload with `. $PROFILE` or a new terminal, then run it by that name.
 
