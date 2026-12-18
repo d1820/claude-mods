@@ -1,0 +1,6 @@
+{
+  "name": "artifact-scratch",
+  "version": "0.1.1",
+  "author": { "name": "Dan Turco" },
+  "description": "Per-session scratch under .claude/artifacts/<branch>/<session-id>. The mod injects the folder's path to the model once per session (prompt.submit) and fences each session's Write/Edit into its own folder (tool.call); a shipped PowerShell script on SessionEnd deletes the folder and sweeps dead-branch folders (deletion can't run inside a sandboxed mod). Scratch is ephemeral per session; durable notes belong in the plan."
+}

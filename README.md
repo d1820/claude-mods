@@ -1,6 +1,6 @@
 # claude-mods
 
-A personal marketplace of [Claude Code](https://claude.com/claude-code) **mods** (plugins) — a live activity pane plus three safety guards for shell output, git commits, and in-place file edits.
+A personal marketplace of [Claude Code](https://claude.com/claude-code) **mods** (plugins) — a live activity pane, three safety guards (shell output, git commits, in-place file edits), session crash-recovery, and per-session artifact scratch.
 
 | Plugin | What it does |
 | --- | --- |
@@ -9,8 +9,9 @@ A personal marketplace of [Claude Code](https://claude.com/claude-code) **mods**
 | **commit-safety** | Enforces git hygiene: blocks blanket staging (`git add -A`/`.`/`-u`), `git mv`, pushes to `main`, and inline multi-line `-m` commits; warns on `--amend`. |
 | **shell-guard** | Blocks in-place file mutation via the shell (`sed -i`, `perl -i` clusters, `awk -i inplace`) — the Edit tool is the correct way to change files. Fail-closed; tight default list, extensible in `register.ts`. |
 | **session-recover** | Records each live session to `~/.claude-recover` on SessionStart and tombstones it on a clean SessionEnd, so any un-tombstoned file is a crash/reboot. `scripts/restore.ps1` reopens those as `claude --resume` Windows Terminal tabs — run it by hand. Capture is cross-platform; restore is Windows + Windows Terminal. |
+| **artifact-scratch** | Gives each session its own scratch folder at `.claude/artifacts/<branch>/<session-id>`, tells the model the path (once per session), fences the session's `Write`/`Edit` into it, and on exit deletes it while sweeping dead-branch folders. Scratch is ephemeral per session; durable notes go in the plan. Ships a `SessionEnd` cleanup script. |
 
-All are hooks-only and act on the **model's** tool calls — not on commands you run yourself with the `!` prefix. `activity`, `truncation-guard`, and `commit-safety` fail **open** (a mod error never blocks your real work); `shell-guard` deliberately fails **closed** — if its guard can't run, a matching in-place edit is denied rather than slipped through.
+All act on the **model's** tool calls — not on commands you run yourself with the `!` prefix. Most are hooks-only; `artifact-scratch` and `session-recover` also ship a PowerShell script (a `SessionEnd` cleanup and a manual restore, respectively). `activity`, `truncation-guard`, `commit-safety`, and `artifact-scratch` fail **open** (a mod error never blocks your real work); `shell-guard` deliberately fails **closed** — if its guard can't run, a matching in-place edit is denied rather than slipped through.
 
 ---
 
@@ -33,6 +34,7 @@ claude plugin install truncation-guard@claude-mods
 claude plugin install commit-safety@claude-mods
 claude plugin install shell-guard@claude-mods
 claude plugin install session-recover@claude-mods
+claude plugin install artifact-scratch@claude-mods
 ```
 
 `marketplace add` also accepts a git/https URL or a local path, e.g. `claude plugin marketplace add C:\Dev\claude-mods`.
@@ -289,6 +291,139 @@ set `"remoteControlAtStartup": true` in your user `~/.claude/settings.json` (or 
 **The one rule.** **Only `/exit` marks a session done** (and `/clear` retires the pre-`/clear` conversation).
 Closing a tab, logging out, or crashing all leave the session **recoverable** — it comes back on the next
 restore. So quit with `/exit` when you truly mean to end one; just close the tab when you want it back.
+
+---
+
+## artifact-scratch
+
+Gives every Claude Code session its own disposable scratch folder and stops `.claude/artifacts/` from
+silting up across sessions. Each session writes to `.claude/artifacts/<branch>/<session-id>/` — a path the
+mod **derives** (never a name the model picks), so a feature branch groups all its sessions and two sessions
+never collide.
+
+### The moving parts
+
+It's a **multi-part mod** — this is the bit that trips people up. Four pieces: two come from installing the
+mod, two you add once as glue.
+
+| Part | Where it lives | Who sets it up | What it does |
+| --- | --- | --- | --- |
+| Plugin hooks | the installed mod | `claude plugin install` auto-enables | inject the path, fence writes, prune the marker |
+| `scripts/artifact-scratch.ps1` | inside the installed plugin | ships with the mod | the delete + sweep (a mod can't delete, so this is a script) |
+| `artifact-scratch-cleanup.ps1` | `~/.claude/hooks/` | **you create it** | resolves the installed script's path (version-proof) and runs it |
+| `SessionEnd` hook | `~/.claude/settings.json` | **you add it** | fires the wrapper when a session ends |
+
+The first two arrive with the mod. The last two are the glue — the **Setup** below is the copy-paste for them.
+
+### What each part does
+
+- **Tells the model its folder, once per session.** A `prompt.submit` hook injects the scratch path into
+  the model's context on the first prompt, gated in the plugin's `$.store` by `session_id` so it fires
+  exactly once — and once more after a `/clear`, which rotates the id to a new folder. The text is
+  **factual, not imperative**, so the model uses it instead of flagging it as an injected instruction.
+- **Fences writes into that folder.** A `tool.call` hook denies any `Write`/`Edit`/`MultiEdit` whose target
+  is under `.claude/artifacts/` but *outside* the session's own `<branch>/<session-id>/`. Concurrent
+  sessions on one branch can't write over each other. Non-artifact writes pass untouched, and the fence
+  fails **open** — a stray write is caught by the sweep, never a blocked real edit.
+- **Deletes on exit and sweeps.** `scripts/artifact-scratch.ps1`, wired to `SessionEnd`, removes the ending
+  session's own folder, then sweeps any `<branch>` folder whose branch no longer exists (merged/deleted)
+  plus loose files at the artifacts root. **Live-branch folders are kept whole**, so concurrent sessions are
+  never touched; `NO-BRANCH` (detached-HEAD) folders are left for manual cleanup. The first run also clears
+  old pre-mod folders, since none map to a live branch.
+- **Prunes its marker.** A `session.end` hook deletes the once-per-session `$.store` key.
+
+### Why a PowerShell script, not all in the mod
+
+A sandboxed mod has `$.fs` read / write / list / exists / stat but **no delete**, and no shell exec — the
+same constraint that makes `session-recover` prune from `restore.ps1` rather than its hooks. So create,
+inject, and the fence live in the mod (no config), and only deletion/sweep is a shipped script on
+`SessionEnd`.
+
+### Semantics
+
+- **Ephemeral per session.** The folder is gone at session end (including `/clear`); it does **not** carry
+  to a later session.
+- **Durable notes go in the plan file,** not here — that's what survives sessions and what you can see.
+
+### Setup
+
+**1. Install the mod.** This gives the inject, fence, and marker-prune hooks — they're plugin hooks, so
+install auto-enables them and there is nothing to wire for them:
+
+```bash
+claude plugin install artifact-scratch@claude-mods
+```
+
+**2. Add the cleanup wrapper.** Deletion is the one job the mod can't do, so it ships as
+`scripts/artifact-scratch.ps1` *inside the installed plugin* and runs from a `SessionEnd` hook. **Do not
+point the hook straight at that script** — its install path is version-pinned
+(`…\artifact-scratch\0.1.1\…`), so the next version bump would break the path. Use a tiny wrapper that
+resolves the current install from `installed_plugins.json` every run — the same record and resolver
+`session-recover`'s restore uses, so it follows updates automatically and never hits an orphaned old copy
+(Claude keeps the previous version's folder ~14 days after a bump).
+
+Create `~/.claude/hooks/artifact-scratch-cleanup.ps1`:
+
+```powershell
+# Resolves the installed artifact-scratch mod (newest install, so a version bump never breaks the
+# path) and runs its shipped cleanup script in-process so the hook's stdin reaches it. Fail-open.
+$ErrorActionPreference = 'Stop'
+try {
+    $reg = Get-Content "$env:USERPROFILE\.claude\plugins\installed_plugins.json" -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+    $rec = @($reg.plugins.'artifact-scratch@claude-mods' | Sort-Object lastUpdated -Descending)[0]
+    $sp  = if ($rec) { Join-Path $rec.installPath 'scripts\artifact-scratch.ps1' }
+    if ($sp -and (Test-Path -LiteralPath $sp)) { . $sp }
+} catch {}
+exit 0
+```
+
+**Dot-source (`. $sp`), not `pwsh -File $sp`.** The cleanup script reads the hook's JSON (`session_id`,
+`cwd`) from stdin; dot-sourcing runs it in the *same* process so that stdin reaches it. (`session-recover`'s
+`restore.ps1` is launched as a nested `pwsh -File` instead, because it reads no stdin — that difference is
+why the two wrappers aren't identical.)
+
+**3. Register it on `SessionEnd`** in `~/.claude/settings.json`, under the top-level `hooks` object (no
+matcher — it should run on every session end, including `/clear`):
+
+```jsonc
+"SessionEnd": [
+  {
+    "hooks": [
+      {
+        "type": "command",
+        "command": "pwsh",
+        "args": [
+          "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+          "& \"$env:USERPROFILE\\.claude\\hooks\\artifact-scratch-cleanup.ps1\""
+        ],
+        "timeout": 15
+      }
+    ]
+  }
+]
+```
+
+The `timeout` matters: the `SessionEnd` default is **1.5s**, and a pwsh cold start plus the resolve can
+exceed that and get cut off. 15s leaves plenty of room; a normal run still exits in well under a second.
+
+**4. Reload** — `/reload-plugins` (or restart Claude Code) so the newly-installed mod's hooks load into the
+running session. The `SessionEnd` hook is live from settings immediately.
+
+### Confirm it's working
+
+- **First prompt of a session:** a `Session scratch folder: …` line enters the model's context — once per
+  session, and once more after a `/clear` (new id → new folder).
+- **Fence:** a `Write`/`Edit` to `.claude/artifacts/anything-else` is denied with the correct-folder
+  message; a write under your own `<branch>/<session-id>/` goes through.
+- **Cleanup:** end a throwaway session and its folder is gone; the first `SessionEnd` also sweeps old
+  pre-mod folders and any whose branch has since been merged or deleted.
+
+### A note on versioning
+
+Because the wrapper resolves the install at run time, the upgrade flow is just: bump `version` in the mod's
+`plugin.json`, then `claude plugin marketplace update claude-mods` + `claude plugin update
+artifact-scratch@claude-mods`. The wrapper and the `SessionEnd` hook never change — they find the new
+version on their own.
 
 ---
 

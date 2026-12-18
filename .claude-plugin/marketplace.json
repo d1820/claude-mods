@@ -6,6 +6,7 @@
     { "name": "truncation-guard", "source": "./truncation-guard" },
     { "name": "commit-safety", "source": "./commit-safety" },
     { "name": "shell-guard", "source": "./shell-guard" },
-    { "name": "session-recover", "source": "./session-recover" }
+    { "name": "session-recover", "source": "./session-recover" },
+    { "name": "artifact-scratch", "source": "./artifact-scratch" }
   ]
 }
